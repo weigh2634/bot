@@ -2,7 +2,7 @@ import os
 import sys
 import time
 from datetime import datetime, timezone, timedelta
-import cloudscraper
+from curl_cffi import requests as cffi_requests
 from bs4 import BeautifulSoup
 
 # ================= 參數設定區 =================
@@ -10,7 +10,7 @@ TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN')
 TELEGRAM_CHAT_ID = os.environ.get('TELEGRAM_CHAT_ID')
 
 TARGETS = [
-#    {'board': 'Gamesale', 'keyword': '狂熱'},
+    {'board': 'Gamesale', 'keyword': '狂熱'},
     {'board': 'Lifeismoney', 'keyword': 'go share'},
     {'board': 'Lifeismoney', 'keyword': 'goshare'}
 ]
@@ -64,14 +64,8 @@ def send_telegram_message(message):
         print(f"發送 Telegram 失敗: {e}")
 
 def fetch_ptt_board(board, pages=CHECK_PAGES):
-    """使用 cloudscraper 穿透防護爬取看板文章"""
-    scraper = cloudscraper.create_scraper(
-        browser={
-            'browser': 'chrome',
-            'platform': 'windows',
-            'desktop': True
-        }
-    )
+    """使用 curl_cffi 模擬真實 Chrome 指紋爬取看板文章"""
+    session = cffi_requests.Session(impersonate="chrome")
     
     url = f"https://www.ptt.cc/bbs/{board}/index.html"
     cookies = {'over18': '1'}
@@ -79,10 +73,9 @@ def fetch_ptt_board(board, pages=CHECK_PAGES):
     
     for i in range(pages):
         try:
-            # 印出當前連線進度與目標 URL
             print(f"[{board}] 發送第 {i+1}/{pages} 次請求 -> {url}")
             
-            response = scraper.get(url, cookies=cookies, timeout=15)
+            response = session.get(url, cookies=cookies, timeout=15)
             response.raise_for_status()
             soup = BeautifulSoup(response.text, 'html.parser')
             
@@ -96,7 +89,7 @@ def fetch_ptt_board(board, pages=CHECK_PAGES):
             prev_link = soup.find('a', string=lambda text: text and '上頁' in text)
             if prev_link:
                 url = "https://www.ptt.cc" + prev_link['href']
-                time.sleep(1)
+                time.sleep(1.5)
             else:
                 break
         except Exception as e:
@@ -109,28 +102,33 @@ def main():
     seen_articles = load_seen_articles()
     new_found = False
 
+    # 將相同看板的關鍵字合併，避免重複抓取同一個看板
+    board_keywords = {}
     for target in TARGETS:
-        board = target['board']
-        keyword = target['keyword']
+        board_keywords.setdefault(target['board'], []).append(target['keyword'])
+
+    for board, keywords in board_keywords.items():
         articles = fetch_ptt_board(board)
         print(f"[{board}] 成功抓取到 {len(articles)} 篇文章")
         
         for article in articles:
-            if keyword.lower() in article['title'].lower() and article['link'] not in seen_articles:
-                seen_articles.add(article['link'])
-                new_found = True
+            for keyword in keywords:
+                if keyword.lower() in article['title'].lower() and article['link'] not in seen_articles:
+                    seen_articles.add(article['link'])
+                    new_found = True
+                    
+                    message = (
+                        f"🔔 PTT 關鍵字通知\n"
+                        f"看板：{board}\n"
+                        f"關鍵字：{keyword}\n"
+                        f"標題：{article['title']}\n"
+                        f"連結：{article['link']}"
+                    )
+                    send_telegram_message(message)
+                    print(f"發現文章並推播: {article['title']}")
+                    break
                 
-                message = (
-                    f"🔔 PTT 關鍵字通知\n"
-                    f"看板：{board}\n"
-                    f"關鍵字：{keyword}\n"
-                    f"標題：{article['title']}\n"
-                    f"連結：{article['link']}"
-                )
-                send_telegram_message(message)
-                print(f"發現文章並推播: {article['title']}")
-                
-        time.sleep(1)
+        time.sleep(1.5)
 
     if new_found:
         save_seen_articles(seen_articles)
@@ -139,7 +137,6 @@ def main():
         print("本次未發現新關鍵字文章。")
 
 if __name__ == '__main__':
-    # 執行前檢查是否處於睡覺勿擾時段
     if is_sleep_time():
         sys.exit(0)
         
